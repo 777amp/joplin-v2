@@ -1,0 +1,136 @@
+name: Build Debian 13 (trixie) arm64 .deb & Release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-debian13-arm64-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-debian13-arm64:
+    runs-on: ubuntu-24.04-arm
+    container:
+      image: debian:trixie
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      JOPLIN_PROD_BUILD: '1'
+      IS_CONTINUOUS_INTEGRATION: '1'
+      BUILD_SEQUENCIAL: '1'
+      npm_config_target_arch: arm64
+      CFLAGS: '-O3 -march=armv8-a'
+      CXXFLAGS: '-O3 -march=armv8-a'
+      NODE_OPTIONS: '--max-old-space-size=12288'
+    steps:
+      - name: Install Debian 13 (trixie) build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates \
+            curl \
+            git \
+            build-essential \
+            python3 \
+            pkg-config \
+            libsecret-1-dev \
+            libgtk-3-dev \
+            libnss3 \
+            libasound2-dev \
+            gettext \
+            rsync \
+            zstd \
+            binutils \
+            dpkg-dev \
+            fakeroot \
+            rpm \
+            gnupg \
+            xz-utils
+
+      - name: Install Node.js 22 & Corepack (Yarn 4)
+        run: |
+          curl -fsSL https://deb.nodesource.com/setup_22.x | bash -
+          apt-get install -y --no-install-recommends nodejs
+          corepack enable
+          node -v
+
+      - name: Install Rust toolchain
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install dependencies and build monorepo
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          yarn install
+
+      - name: Build Debian 13 (trixie) arm64 .deb package
+        working-directory: packages/app-desktop
+        run: |
+          USE_HARD_LINKS=false yarn dist --linux deb --arm64 --publish=never
+          ls -lh dist/
+
+      - name: Publish GitHub Release with 1-liner installer
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          apt-get install -y --no-install-recommends gh || true
+          APP_VERSION=$(node -p "require('./packages/app-desktop/package.json').version")
+          SHORT_SHA="${GITHUB_SHA::7}"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            RELEASE_TAG="${GITHUB_REF_NAME}"
+          else
+            RELEASE_TAG="v${APP_VERSION}-debian13-arm64-${SHORT_SHA}"
+          fi
+
+          DEB_FILE=$(ls packages/app-desktop/dist/*.deb | head -n 1)
+          DEB_BASENAME=$(basename "$DEB_FILE")
+          DEB_SIZE=$(du -h "$DEB_FILE" | cut -f1)
+
+          cat > /tmp/release-notes.md <<EOF
+          ## Joplin ${APP_VERSION} — Ultra-Optimized for Debian GNU/Linux 13 (\`trixie\`) \`aarch64\`/\`arm64\`
+
+          ### Terminal 1-Liner Install
+          \`\`\`bash
+          curl -fsSL https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/main/install-debian-trixie.sh | bash
+          \`\`\`
+
+          Or pin this exact release:
+          \`\`\`bash
+          curl -fsSL https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/main/install-debian-trixie.sh | bash -s -- ${RELEASE_TAG}
+          \`\`\`
+
+          ### Package Details
+          - **Artifact**: \`${DEB_BASENAME}\` (${DEB_SIZE})
+          - **Target OS**: Debian GNU/Linux 13 (\`trixie\`) \`aarch64\`/\`arm64\`
+          - **Optimizations Included**:
+            - SQLite tuned with \`WAL\`, \`synchronous=NORMAL\`, 64 MiB cache, 256 MiB \`mmap\`, in-memory temp store, and \`PRAGMA optimize\` on close (no \`.verbose()\` stack capture overhead)
+            - Node V8 bytecode compile cache + production \`source-map-support\` skipped (1–3s faster cold start)
+            - Native Wayland auto-detection (\`--ozone-platform-hint=auto\`, Wayland IME, VA-API, GPU rasterization, zero-copy)
+            - Native Debian 13 \`t64\` library dependencies, \`xz\`-compressed \`.deb\`, AppArmor \`userns\` sandbox profile, and stripped native \`.node\`/\`.so\` binaries built with \`-O3 -march=armv8-a\`
+          EOF
+
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release upload "${RELEASE_TAG}" \
+              packages/app-desktop/dist/*.deb \
+              packages/app-desktop/dist/*.sha512 \
+              packages/app-desktop/dist/*.sha512sum \
+              --clobber
+            gh release edit "${RELEASE_TAG}" --notes-file /tmp/release-notes.md --latest
+          else
+            gh release create "${RELEASE_TAG}" \
+              packages/app-desktop/dist/*.deb \
+              packages/app-desktop/dist/*.sha512 \
+              packages/app-desktop/dist/*.sha512sum \
+              --title "Joplin ${APP_VERSION} (Debian 13 trixie arm64)" \
+              --notes-file /tmp/release-notes.md \
+              --latest
+          fi
