@@ -65,20 +65,23 @@ jobs:
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Install dependencies and build monorepo
+        shell: bash
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           yarn install
 
       - name: Build Debian 13 (trixie) arm64 .deb package
+        shell: bash
         working-directory: packages/app-desktop
         run: |
           USE_HARD_LINKS=false yarn dist --linux deb --arm64 --publish=never
           ls -lh dist/
 
       - name: Publish GitHub Release with 1-liner installer
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
